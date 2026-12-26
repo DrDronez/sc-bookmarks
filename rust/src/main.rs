@@ -11,6 +11,7 @@ mod map_ui;
 mod mining_editor;
 mod overlay_ui;
 mod scanning_ui;
+mod autodrop_ui;
 mod telemetry_ui;
 mod theme;
 mod update_ui;
@@ -71,6 +72,7 @@ struct Desktop {
     telemetry: telemetry_ui::TelemetryUi,
     telemetry_started: bool,
     telemetry_effective: Option<(sc_bookmarks_telemetry::adapter::EffectiveLive, bool)>,
+    autodrop: autodrop_ui::AutoDropUi,
 }
 impl Desktop {
     fn new() -> Self {
@@ -162,6 +164,7 @@ impl Desktop {
             telemetry,
             telemetry_started: false,
             telemetry_effective: None,
+            autodrop: autodrop_ui::AutoDropUi::default(),
         }
     }
     /// Per-field telemetry/OCR arbitration. Manual system override wins over both.
@@ -216,7 +219,47 @@ impl Desktop {
     fn telemetry_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         let changed = self.telemetry.show(ui, ctx);
         self.telemetry_sources(ui);
+        let nav = self.autodrop_nav();
+        let view = self.telemetry.adapter.view().clone();
+        let input = self.autodrop.input(&view, &nav, std::time::Instant::now());
+        self.autodrop.show(ui, &input);
         changed
+    }
+    fn autodrop_nav(&self) -> autodrop_ui::NavInputs {
+        let target = self
+            .selected
+            .and_then(|i| self.bookmarks.get(i))
+            .or(self.community_target.as_ref());
+        let same_system = target
+            .map(|b| self.live.system().eq_ignore_ascii_case(&b.system))
+            .unwrap_or(false);
+        let (seconds, along) = autodrop_ui::nav_from_guidance(
+            self.live.ship(),
+            target.map(|b| b.xyz_km),
+            self.live.motion.velocity,
+            same_system,
+        );
+        autodrop_ui::NavInputs {
+            target_key: target.map(|b| {
+                format!(
+                    "{}|{}|{:.3},{:.3},{:.3}",
+                    b.name, b.system, b.xyz_km[0], b.xyz_km[1], b.xyz_km[2]
+                )
+            }),
+            seconds_to_closest: seconds,
+            along_track_km: along,
+            fresh: self.live.fresh() && self.capture.running(),
+        }
+    }
+    fn tick_autodrop(&mut self) {
+        let nav = self.autodrop_nav();
+        let view = self.telemetry.adapter.view().clone();
+        self.autodrop.tick(
+            &self.telemetry.endpoint(),
+            self.telemetry.provider(),
+            &view,
+            &nav,
+        );
     }
     fn persist(&mut self, candidate: Vec<Bookmark>) -> bool {
         if self.load_failed {
@@ -442,6 +485,7 @@ impl eframe::App for Desktop {
             }
         }
         self.apply_telemetry_arbitration();
+        self.tick_autodrop();
         if self.library.current != self.live.system() {
             self.library.current = self.live.system().to_owned();
             self.library.invalidate();

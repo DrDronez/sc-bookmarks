@@ -13,7 +13,9 @@
 //! - [`worker`]: background thread + tokio runtime, reconnect with backoff, watch channel.
 //! - [`adapter`]: hook points for sc-bookmarks' egui/eframe loop.
 
+pub mod actions;
 pub mod adapter;
+pub mod autodrop;
 pub mod client;
 pub mod fusion;
 pub mod normalize;
@@ -22,6 +24,8 @@ pub mod snapshot;
 pub mod wincred;
 pub mod worker;
 
+#[cfg(test)]
+mod action_e2e_tests;
 #[cfg(test)]
 mod mock_e2e_tests;
 

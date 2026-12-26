@@ -104,7 +104,7 @@ impl TelemetryUi {
         self.env_present = std::env::var(ENV_VAR).map(|v| !v.trim().is_empty()).unwrap_or(false);
     }
 
-    fn provider(&self) -> Arc<dyn PassphraseProvider> {
+    pub fn provider(&self) -> Arc<dyn PassphraseProvider> {
         let mut providers: Vec<Arc<dyn PassphraseProvider>> = vec![Arc::new(self.session.clone())];
         if let Some(store) = &self.store {
             providers.push(Arc::new(OsCredentialPassphrase::new(store.clone())));
