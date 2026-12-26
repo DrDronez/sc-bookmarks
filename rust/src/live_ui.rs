@@ -34,6 +34,11 @@ pub struct Live {
     pub alert: ExitAlert,
     pub lead: f64,
     pub show_overlay: bool,
+    /// Per-frame values after telemetry/OCR arbitration (set by main.rs each
+    /// update). `None` means "use the OCR value in this struct".
+    effective_system: Option<String>,
+    effective_shard: Option<String>,
+    quantum_override: Option<bool>,
 }
 impl Default for Live {
     fn default() -> Self {
@@ -53,10 +58,36 @@ impl Default for Live {
             alert: Default::default(),
             lead: 3.,
             show_overlay: true,
+            effective_system: None,
+            effective_shard: None,
+            quantum_override: None,
         }
     }
 }
 impl Live {
+    /// Apply arbitrated values for this UI frame. Pass `None` to fall back to OCR.
+    pub fn set_effective(
+        &mut self,
+        system: Option<String>,
+        shard: Option<String>,
+        quantum: Option<bool>,
+    ) {
+        self.effective_system = system;
+        self.effective_shard = shard;
+        self.quantum_override = quantum;
+    }
+    /// System used for display, metadata and guidance.
+    pub fn system(&self) -> &str {
+        self.effective_system.as_deref().unwrap_or(&self.system)
+    }
+    /// Shard used for display and bookmark metadata.
+    pub fn shard(&self) -> &str {
+        self.effective_shard.as_deref().unwrap_or(&self.shard)
+    }
+    /// QT state used for guidance, alerts and position estimation.
+    pub fn quantum(&self) -> bool {
+        self.quantum_override.unwrap_or(self.motion.quantum)
+    }
     pub fn ingest(&mut self, o: &Observation) {
         if self.last == Some(o.stamp) {
             return;
@@ -124,7 +155,7 @@ impl Live {
             "Position samples: {}/8 · fresh: {} · QT: {}",
             self.filter.count(),
             self.fresh(),
-            self.motion.quantum
+            self.quantum()
         )
     }
     pub fn fresh(&self) -> bool {
@@ -132,7 +163,7 @@ impl Live {
             .is_some_and(|(t, _)| t.elapsed().as_secs_f64() <= 2.5)
     }
     pub fn ship(&self) -> Option<[f64; 3]> {
-        if self.motion.quantum {
+        if self.quantum() {
             self.motion
                 .position(self.epoch.elapsed().as_secs_f64())
                 .map(|(p, _)| p)
@@ -152,7 +183,7 @@ impl Live {
         if !self.fresh() {
             return Err("Waiting for fresh coordinates (eight valid samples required)");
         }
-        if self.system.is_empty() {
+        if self.system().is_empty() {
             return Err("Current system has not been identified yet");
         }
         let p = self.ship().ok_or("Waiting for position estimate")?;
@@ -164,7 +195,10 @@ impl Live {
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
                 .into(),
         );
-        if !self.shard.is_empty()
+        if let Some(shard) = &self.effective_shard {
+            // Fresh telemetry shard (already validated against the shard format).
+            metadata.insert("shard_id".into(), shard.clone().into());
+        } else if !self.shard.is_empty()
             && self
                 .shard_time
                 .is_some_and(|t| t.elapsed().as_secs() <= 150)
@@ -173,7 +207,7 @@ impl Live {
         }
         Ok(Bookmark {
             name: "New space bookmark".into(),
-            system: self.system.clone(),
+            system: self.system().to_owned(),
             xyz_km: p,
             metadata,
         })
@@ -182,7 +216,7 @@ impl Live {
     // Capture/bookmark accuracy and QT alerts retain the strict 2.5s freshness gate.
     fn display_fresh(&self) -> bool {
         self.position.is_some_and(|(t, _)| {
-            t.elapsed().as_secs_f64() <= if self.motion.quantum { 2.5 } else { 6.0 }
+            t.elapsed().as_secs_f64() <= if self.quantum() { 2.5 } else { 6.0 }
         })
     }
     pub fn projected(
@@ -193,9 +227,9 @@ impl Live {
         distant: bool,
     ) -> Option<[f64; 2]> {
         if !self.fresh()
-            || self.motion.quantum
-            || self.system.trim().is_empty()
-            || !self.system.eq_ignore_ascii_case(&target.system)
+            || self.quantum()
+            || self.system().trim().is_empty()
+            || !self.system().eq_ignore_ascii_case(&target.system)
         {
             return None;
         }
@@ -213,8 +247,8 @@ impl Live {
     }
     pub fn marker_angles(&self, target: &Bookmark) -> Option<(f64, f64)> {
         if !self.display_fresh()
-            || self.motion.quantum
-            || !self.system.eq_ignore_ascii_case(&target.system)
+            || self.quantum()
+            || !self.system().eq_ignore_ascii_case(&target.system)
         {
             return None;
         }
@@ -231,7 +265,7 @@ impl Live {
         ))
     }
     pub fn guidance(&self, target: &Bookmark) -> (String, bool) {
-        if !self.system.is_empty() && !self.system.eq_ignore_ascii_case(&target.system) {
+        if !self.system().is_empty() && !self.system().eq_ignore_ascii_case(&target.system) {
             return ("Destination is in another system".into(), true);
         }
         let Some(p) = self.ship() else {
@@ -245,7 +279,7 @@ impl Live {
                 true,
             );
         }
-        if self.motion.quantum {
+        if self.quantum() {
             if let Some(t) = a.seconds {
                 text.push_str(&if t >= 0. {
                     format!("\nQT closest approach in {t:.1}s")
@@ -303,12 +337,12 @@ impl Live {
     }
     pub fn tick(&mut self, target: Option<&Bookmark>) {
         if let Some(b) = target {
-            if b.system.eq_ignore_ascii_case(&self.system) {
+            if b.system.eq_ignore_ascii_case(self.system()) {
                 if let Some(p) = self.ship() {
                     let a = approach(p, b.xyz_km, self.motion.velocity);
                     if self
                         .alert
-                        .update(self.motion.quantum, self.fresh(), a.seconds, self.lead)
+                        .update(self.quantum(), self.fresh(), a.seconds, self.lead)
                     {
                         unsafe {
                             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
