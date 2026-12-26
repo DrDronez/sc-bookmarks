@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.14-alpha — 2026-12-26
+
+- Add an optional, read-only Star Citizen 5.0 Telemetry sidecar. When enabled, the app subscribes to the game's local `TelemetryStream` on `127.0.0.1` (default port 2942) and prefers fresh telemetry for shard, star system and quantum-travel state, falling back to OCR when telemetry is off, stale or unavailable. Position and camera direction stay on OCR.
+- Keep the telemetry passphrase out of app config, logs and git. Enter it for the current session, or save it in Windows Credential Manager under `sc-bookmarks/telemetry-passphrase`. `SC_TELEMETRY_PASSPHRASE` remains a development override.
+- Add opt-in QT Auto-Drop using only official `ListTriggerableActions` / `TriggerGameAction` calls on `127.0.0.1`. The opt-in is off on every launch and is never saved. Arming is per jump and fires at most once, then disarms. Nav-Guided mode drops at closest approach to the selected bookmark; Manual mode drops at a remaining QT distance. Requires Game Telemetry Actions enabled in Star Citizen.
+
+Telemetry and Auto-Drop need a Star Citizen 5.0 telemetry service and have not been validated against a live 5.0 client in this release. OCR capture and overlay guidance remain available when telemetry is off. Auto-Drop sends no keystrokes or mouse input; while the opt-in is unchecked the app stays read-only.
+
 ## 0.0.13-alpha — 2026-10-24
 
 - Check GitHub releases on launch and show newer versions, including alpha releases, with up to three short change bullets and a repository link. Checks run in the background, time out, and stay quiet when unavailable.

@@ -1,4 +1,4 @@
-# SC Bookmarks 0.0.13-alpha — portable Rust build
+# SC Bookmarks 0.0.14-alpha — portable Rust build
 
 Extract all ZIP contents into a writable folder, then open **SC-Bookmarks.exe**.
 No Python, pip, Rust compiler, model download, or administrator access is required.
@@ -13,7 +13,8 @@ bullets and a repository link. Offline/failed checks stay quiet and time out aft
 In Star Citizen enable `r_displayinfo 3`. SC Bookmarks starts capture automatically when the game window is available. The game
 may be in the background; its window must be restored and continue rendering.
 Capture is read-only. This program does not send game keystrokes, inject code,
-read game memory, modify game files, or access game network traffic.
+read game memory, or modify game files. Optional 5.0 Telemetry, when enabled,
+reads the game's local TelemetryStream on 127.0.0.1 only.
 
 Select a bookmark to show its route and flight overlay. In QT the overlay shows
 closest-approach timing; arm the audible exit cue and exit QT manually. Out of QT,
@@ -97,3 +98,52 @@ Keep the app running or minimized for alerts. After closing it, missed alerts ap
 Terminal quote records your entered output; manual estimates use your supplied recovery percentage.
 Jobs are stored in navigator-data-rust/refinery-work-orders.json with a last-good backup.
 Refinery comparison does not submit or collect any in-game jobs.
+
+## Optional 5.0 Telemetry sidecar
+
+5.0 Telemetry is off until you enable **Use game telemetry (read-only)** in the
+Telemetry panel. The sidecar subscribes to Star Citizen's local
+`GameTelemetryService.TelemetryStream` on `127.0.0.1` only (default port 2942).
+Host is fixed to loopback. Fresh telemetry can supply shard ID, star system and
+quantum-travel state; each field falls back to OCR when telemetry is missing,
+stale (about 1.5 seconds) or disconnected. Position and camera direction stay on
+OCR. Manual system override still wins.
+
+The telemetry passphrase is a secret. Enter it and choose **Connect (Session
+Only)** to keep it in memory for this launch, or **Save to Windows Credential
+Manager** to store it as a generic credential named
+`sc-bookmarks/telemetry-passphrase` for the signed-in Windows user. **Clear
+Saved** removes that credential. The passphrase is never written to
+`navigator-data-rust`, logs or git. `SC_TELEMETRY_PASSPHRASE` is a development
+override only.
+
+Enable the game's telemetry service and passphrase in Star Citizen before
+connecting. This sidecar has not been validated against a live 5.0 client in
+this release. OCR capture and overlay guidance continue to work with telemetry
+left off.
+
+## Opt-in QT Auto-Drop
+
+QT Auto-Drop is off on every launch. Check **Allow QT Auto-Drop via Telemetry
+Actions** only for the current session; the choice is never saved. While it is
+unchecked the app makes no `TriggerGameAction` calls and stays read-only.
+
+Auto-Drop uses only official `ListTriggerableActions` / `TriggerGameAction`
+calls on `127.0.0.1`. It sends no keystrokes or mouse input. Star Citizen must
+have Game Telemetry Actions enabled, and telemetry must be connected.
+
+Arm Auto-Drop for one jump. It fires at most once, then disarms. It also
+disarms without firing if QT leaves travel, telemetry disconnects or goes
+stale, the destination or navigation target changes, you uncheck the opt-in, or
+you click **DISARM**.
+
+- **Nav-Guided** drops at closest approach to the selected bookmark, using the
+  same closest-approach timing as the flight overlay, minus a lead time
+  (default 500 ms).
+- **Manual remaining distance** drops when QT remaining distance reaches the
+  value you enter, in km or Mm.
+
+Choose one of `v_toggle_qdrive_engagement`, `v_power_set_off` or
+`v_power_toggle`. Hold duration is sent only when the game lists the action as
+holdable. Live 5.0 Auto-Drop has not been validated in this release; keep the
+audible QT exit cue and be ready to leave QT yourself.
