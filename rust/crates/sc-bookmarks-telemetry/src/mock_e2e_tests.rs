@@ -308,3 +308,67 @@ async fn non_local_endpoint_is_refused() {
     assert!(v.is_some(), "non-local endpoint refused");
     drop(sidecar);
 }
+
+struct HangOpen;
+
+#[tonic::async_trait]
+impl GameTelemetryService for HangOpen {
+    type TelemetryStreamStream =
+        Pin<Box<dyn tokio_stream::Stream<Item = Result<TelemetryStreamResponse, Status>> + Send>>;
+
+    async fn telemetry_stream(
+        &self,
+        _request: Request<TelemetryStreamRequest>,
+    ) -> Result<Response<Self::TelemetryStreamStream>, Status> {
+        std::future::pending().await
+    }
+
+    async fn trigger_game_action(
+        &self,
+        _r: Request<TriggerGameActionRequest>,
+    ) -> Result<Response<TriggerGameActionResponse>, Status> {
+        Err(Status::unimplemented("hang mock"))
+    }
+
+    async fn list_triggerable_actions(
+        &self,
+        _r: Request<ListTriggerableActionsRequest>,
+    ) -> Result<Response<ListTriggerableActionsResponse>, Status> {
+        Err(Status::unimplemented("hang mock"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hung_stream_open_times_out_and_shutdown_does_not_block() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+    let (shutdown, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(GameTelemetryServiceServer::new(HangOpen))
+            .serve_with_incoming_shutdown(incoming, async {
+                let _ = rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let mut cfg = config(&endpoint, PASS);
+    cfg.read_timeout = Duration::from_millis(400);
+    let sidecar = TelemetrySidecar::start(cfg);
+    let timed_out = wait_for(&sidecar, Duration::from_secs(5), |v| {
+        v.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("stream open timed out"))
+    });
+    assert!(timed_out.is_some(), "hung stream open should time out");
+
+    let t = Instant::now();
+    drop(sidecar);
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "shutdown must not wait on a hung stream-open RPC"
+    );
+    let _ = shutdown.send(());
+}

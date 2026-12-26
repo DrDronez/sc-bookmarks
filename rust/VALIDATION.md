@@ -84,11 +84,11 @@ Release notice behavior is covered by fixtures; live notice visual inspection
 remains pending. Running portable installation was left in place.
 
 0.0.14-alpha release validation: optional 5.0 Telemetry sidecar and opt-in QT
-Auto-Drop. `sc-bookmarks-telemetry` locked tests: 53 passed, 0 failed. Locked
-Windows GNU compile of `cargo test --tests` and `cargo build --release`
-succeeded for `sc-bookmarks` 0.0.14-alpha. Library unit tests under Wine: 28
-passed. Telemetry protobuf generation uses vendored `protoc`, so Windows CI
-does not need a system protobuf compiler. Full Windows MSVC
-`cargo test --locked --tests` and portable packaging run on GitHub Actions
+Auto-Drop. `sc-bookmarks-telemetry` locked tests: 54 passed, 0 failed, including
+hung stream-open timeout and shutdown. Locked Windows GNU compile of
+`cargo test --tests` succeeded for `sc-bookmarks` 0.0.14-alpha. Library unit
+tests under Wine: 28 passed. Telemetry protobuf generation uses vendored
+`protoc`, so Windows CI does not need a system protobuf compiler. Full Windows
+MSVC `cargo test --locked --tests` and portable packaging run on GitHub Actions
 (`windows-latest`). Live Star Citizen 5.0 telemetry and Auto-Drop have not
 been validated against a game client in this release.

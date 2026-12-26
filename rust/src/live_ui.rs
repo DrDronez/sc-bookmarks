@@ -80,6 +80,16 @@ impl Live {
     pub fn system(&self) -> &str {
         self.effective_system.as_deref().unwrap_or(&self.system)
     }
+    /// OCR position samples belong to the OCR system. If telemetry reports a
+    /// different system first, those samples must not be bookmarked or guided.
+    fn position_matches_system(&self) -> bool {
+        match &self.effective_system {
+            Some(effective) if !self.system.is_empty() => {
+                effective.eq_ignore_ascii_case(&self.system)
+            }
+            _ => true,
+        }
+    }
     /// Shard used for display and bookmark metadata.
     pub fn shard(&self) -> &str {
         self.effective_shard.as_deref().unwrap_or(&self.shard)
@@ -159,8 +169,10 @@ impl Live {
         )
     }
     pub fn fresh(&self) -> bool {
-        self.position
-            .is_some_and(|(t, _)| t.elapsed().as_secs_f64() <= 2.5)
+        self.position_matches_system()
+            && self
+                .position
+                .is_some_and(|(t, _)| t.elapsed().as_secs_f64() <= 2.5)
     }
     pub fn ship(&self) -> Option<[f64; 3]> {
         if self.quantum() {
@@ -215,9 +227,10 @@ impl Live {
     // Brief OCR gaps should not replace the entire normal-flight marker.
     // Capture/bookmark accuracy and QT alerts retain the strict 2.5s freshness gate.
     fn display_fresh(&self) -> bool {
-        self.position.is_some_and(|(t, _)| {
-            t.elapsed().as_secs_f64() <= if self.quantum() { 2.5 } else { 6.0 }
-        })
+        self.position_matches_system()
+            && self.position.is_some_and(|(t, _)| {
+                t.elapsed().as_secs_f64() <= if self.quantum() { 2.5 } else { 6.0 }
+            })
     }
     pub fn projected(
         &self,
@@ -451,6 +464,27 @@ mod tests {
         live.motion.quantum = false;
         live.position = Some((Instant::now() - Duration::from_secs(7), [0.; 3]));
         assert!(!live.display_fresh());
+    }
+    #[test]
+    fn telemetry_system_change_holds_ocr_position_until_ocr_catches_up() {
+        let mut live = Live::default();
+        live.epoch = Instant::now() - Duration::from_secs(20);
+        for i in 0..8 {
+            live.ingest(&observation(
+                live.epoch + Duration::from_secs(12 + i),
+                [i as f64 * 10., 0., 0.],
+            ));
+        }
+        assert!(live.fresh());
+        assert!(live.bookmark().is_ok());
+        live.set_effective(Some("Pyro".into()), None, None);
+        assert_eq!(live.system(), "Pyro");
+        assert!(!live.fresh());
+        assert!(!live.display_fresh());
+        assert!(live.bookmark().is_err());
+        live.set_effective(Some("Stanton".into()), None, None);
+        assert!(live.fresh());
+        assert_eq!(live.bookmark().unwrap().system, "Stanton");
     }
     #[test]
     fn qt_uses_recent_motion_and_stale_input_cannot_alert() {

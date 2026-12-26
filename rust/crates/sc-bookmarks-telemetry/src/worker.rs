@@ -169,40 +169,53 @@ async fn run(
         let mut auth_failed = false;
         let mut got_frame = false;
 
-        let connect = ReadOnlyTelemetryClient::connect(&config.endpoint, passphrase);
-        let outcome: Result<(), ClientError> = match connect.await {
-            Ok(mut client) => match client.stream().await {
-                Ok(mut stream) => {
-                    publisher.update(|v| {
-                        v.state = ConnectionState::Connected;
-                        v.last_error = None;
-                        v.connections += 1;
-                        // Drop any snapshot from a previous connection until a new frame arrives.
-                        v.snapshot = None;
-                    });
-                    loop {
-                        tokio::select! {
-                            _ = cancel.changed() => break Ok(()),
-                            next = tokio::time::timeout(config.read_timeout, stream.message()) => {
-                                match next {
-                                    Err(_) => break Err(ClientError::Unavailable("no telemetry frame within read timeout".into())),
-                                    Ok(Ok(Some(frame))) => {
-                                        got_frame = true;
-                                        let snap = TelemetrySnapshot::from_frame(&frame, Instant::now());
-                                        publisher.update(|v| {
-                                            v.state = ConnectionState::Connected;
-                                            v.snapshot = Some(snap);
-                                        });
+        let connect = tokio::select! {
+            _ = cancel.changed() => break,
+            result = ReadOnlyTelemetryClient::connect(&config.endpoint, passphrase) => result,
+        };
+        let outcome: Result<(), ClientError> = match connect {
+            Ok(mut client) => {
+                let opened = tokio::select! {
+                    _ = cancel.changed() => None,
+                    result = tokio::time::timeout(config.read_timeout, client.stream()) => Some(result),
+                };
+                match opened {
+                    None => break,
+                    Some(Err(_)) => Err(ClientError::Unavailable(
+                        "telemetry stream open timed out".into(),
+                    )),
+                    Some(Ok(Err(e))) => Err(e),
+                    Some(Ok(Ok(mut stream))) => {
+                        publisher.update(|v| {
+                            v.state = ConnectionState::Connected;
+                            v.last_error = None;
+                            v.connections += 1;
+                            // Drop any snapshot from a previous connection until a new frame arrives.
+                            v.snapshot = None;
+                        });
+                        loop {
+                            tokio::select! {
+                                _ = cancel.changed() => break Ok(()),
+                                next = tokio::time::timeout(config.read_timeout, stream.message()) => {
+                                    match next {
+                                        Err(_) => break Err(ClientError::Unavailable("no telemetry frame within read timeout".into())),
+                                        Ok(Ok(Some(frame))) => {
+                                            got_frame = true;
+                                            let snap = TelemetrySnapshot::from_frame(&frame, Instant::now());
+                                            publisher.update(|v| {
+                                                v.state = ConnectionState::Connected;
+                                                v.snapshot = Some(snap);
+                                            });
+                                        }
+                                        Ok(Ok(None)) => break Err(ClientError::Unavailable("stream ended".into())),
+                                        Ok(Err(status)) => break Err(status.into()),
                                     }
-                                    Ok(Ok(None)) => break Err(ClientError::Unavailable("stream ended".into())),
-                                    Ok(Err(status)) => break Err(status.into()),
                                 }
                             }
                         }
                     }
                 }
-                Err(e) => Err(e),
-            },
+            }
             Err(e) => Err(e),
         };
 
