@@ -6,5 +6,6 @@ Data only: subscribes to `GameTelemetryService.TelemetryStream`; never calls act
     cargo build
     cargo test
 
-Requires `protoc` on PATH at build time. See the architecture spec in
+Build uses a vendored `protoc` binary, so a system protobuf compiler is not
+required. See the architecture spec in
 `team-notes/personal/star-citizen/sc-bookmarks-telemetry-sidecar-spec.md`.

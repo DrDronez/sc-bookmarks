@@ -8,6 +8,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for p in protos {
         println!("cargo:rerun-if-changed={p}");
     }
+    // GitHub Actions windows-latest and typical Windows build machines do not
+    // ship protoc. Use the vendored binary so locked CI builds succeed.
+    let protoc = protoc_bin_vendored::protoc_bin_path()
+        .map_err(|e| format!("vendored protoc is unavailable: {e}"))?;
+    // SAFETY: build scripts are single-threaded at this point; tonic-build reads
+    // PROTOC immediately afterwards.
+    unsafe {
+        std::env::set_var("PROTOC", protoc);
+    }
     tonic_build::configure()
         .build_client(true)
         .build_server(true)
