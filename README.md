@@ -1,6 +1,6 @@
 # SC Bookmarks
 
-**0.0.13-alpha — Rust portable for Windows x64.** Save and share locations, record mining scans, and receive on-screen navigation and scan-reference guidance from visible game pixels.
+**0.0.14-alpha — Rust portable for Windows x64.** Save and share locations, record mining scans, and receive on-screen navigation and scan-reference guidance from visible game pixels.
 
 **Tested game build: Star Citizen 4.10.2-LIVE.12913470.** Other builds have not been validated; changes to debug text, HUD layout, or scanning values may affect results.
 
@@ -8,7 +8,7 @@
 
 ## Download and run (recommended)
 
-Download **SC-Bookmarks-0.0.13-alpha-windows-x64.zip** from the [0.0.13-alpha release](https://github.com/DrDronez/sc-bookmarks/releases/tag/0.0.13-alpha). Extract all ZIP contents into a writable folder and run **SC-Bookmarks.exe**. No Python, Rust compiler, administrator access, or separate OCR download is needed. Keep the runtime and licenses folders alongside the executable. Requires Windows 10/11 x64, Windows Graphics Capture and an OpenGL-capable driver. Borderless/windowed mode is recommended; desktop overlays are not guaranteed in exclusive fullscreen.
+Download **SC-Bookmarks-0.0.14-alpha-windows-x64.zip** from the [0.0.14-alpha release](https://github.com/DrDronez/sc-bookmarks/releases/tag/0.0.14-alpha). Extract all ZIP contents into a writable folder and run **SC-Bookmarks.exe**. No Python, Rust compiler, administrator access, or separate OCR download is needed. Keep the runtime and licenses folders alongside the executable. Requires Windows 10/11 x64, Windows Graphics Capture and an OpenGL-capable driver. Borderless/windowed mode is recommended; desktop overlays are not guaranteed in exclusive fullscreen.
 
 Enable `r_displayinfo 3` in Star Citizen, capture starts automatically when the game window is available. Read [portable instructions](rust/PORTABLE.md) for migration, controls and limitations. Back up `navigator-data-rust` before updating; the portable download contains no personal bookmarks or settings.
 
@@ -19,6 +19,15 @@ alpha releases. A newer version shows a dismissible notice with up to three shor
 release-note bullets and a link to the repository. The check sends no bookmarks
 or settings, times out after 15 seconds, and stays quiet if unavailable. Updates
 are downloaded and installed manually; dismissal lasts until the next launch.
+
+Optional **5.0 Telemetry** reads the game's local TelemetryStream on `127.0.0.1`
+(default port 2942) when you enable it. Fresh telemetry can supply shard, star
+system and quantum-travel state; OCR remains the fallback, and position plus
+camera direction stay on OCR. The passphrase is entered for the session or saved
+in Windows Credential Manager; it is never written to app config files. **QT
+Auto-Drop** is a separate opt-in, off on every launch: after you arm it for a
+jump it can send one official telemetry action to leave QT, then disarms. See
+[portable instructions](rust/PORTABLE.md).
 
 ## System map
 
@@ -57,13 +66,15 @@ Body centers are not actual ship departure positions. Suggestions are estimates
 for manual route selection, not guaranteed optimal in-game routes. The catalog
 snapshot is dated 2026-10-21 and uses Wiki build 4.10.2-LIVE.12881860.
 
-## Observe and overlay only
+## Observe, overlay, and optional 5.0 telemetry
 
-The application captures the rendered Star Citizen window through Windows screen-capture APIs, reads visible text with OCR, and draws its own desktop overlay. You remain in control of the game.
+By default the application captures the rendered Star Citizen window through Windows screen-capture APIs, reads visible text with OCR, and draws its own desktop overlay. You remain in control of the game.
 
 - No keystrokes or mouse actions are sent to the game.
 - No game-process memory is read or written, and no code is injected into the game.
-- No game files, logs, configuration files, or network packets are read or modified.
+- No game files, logs, or configuration files are read or modified.
+- Optional 5.0 Telemetry, when enabled, reads the game's local TelemetryStream on `127.0.0.1` only. It does not upload bookmarks or settings.
+- Optional QT Auto-Drop, when you opt in and arm a jump, sends one official `TriggerGameAction` on `127.0.0.1`. While that opt-in is unchecked the app stays read-only.
 - Bookmarks, settings, and diagnostic captures are written only to the application's own data folder.
 - Optional `scbm://` registration changes a Windows per-user URL association, not the game.
 
@@ -120,7 +131,7 @@ Run **Enable SCBM Links.cmd** once to associate the URI scheme with this install
 
 Personal files are stored in `navigator-data/` beside the application. Back up that entire folder before upgrading. Extract a new release separately, copy your data folder into it, run Setup, and re-register links if used. Releases contain no personal bookmarks or captures.
 
-The application has no telemetry or upload feature. Diagnostic captures and logs can contain visible game text, coordinates, shard identifiers, and chat: inspect and redact them before sharing. Dependency installation uses internet access; normal capture and OCR run locally.
+The application does not upload bookmarks, settings, or diagnostic data. Optional 5.0 Telemetry talks only to the game's local service on `127.0.0.1`. Diagnostic captures and logs can contain visible game text, coordinates, shard identifiers, and chat: inspect and redact them before sharing. Dependency installation uses internet access; normal capture and OCR run locally.
 
 If readings stop, check `r_displayinfo 3`, capture status, the correct game window, and text visibility. Avoid placing the overlay over debug text. Stale position estimates are temporary and should not be treated as fresh measurements. If startup fails, run `.venv\Scripts\python.exe SCBookmarks.py` from a terminal to see the error. Include the app version, Windows/Python versions, display resolution/scaling, window mode, and a redacted error in a GitHub issue.
 

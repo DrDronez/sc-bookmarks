@@ -11,6 +11,8 @@ mod map_ui;
 mod mining_editor;
 mod overlay_ui;
 mod scanning_ui;
+mod autodrop_ui;
+mod telemetry_ui;
 mod theme;
 mod update_ui;
 use sc_bookmarks::{Bookmark, links, routes, storage};
@@ -67,6 +69,10 @@ struct Desktop {
         sc_bookmarks::overlay::Rect,
         Vec<sc_bookmarks::scan_ocr::Contact>,
     )>,
+    telemetry: telemetry_ui::TelemetryUi,
+    telemetry_started: bool,
+    telemetry_effective: Option<(sc_bookmarks_telemetry::adapter::EffectiveLive, bool)>,
+    autodrop: autodrop_ui::AutoDropUi,
 }
 impl Desktop {
     fn new() -> Self {
@@ -96,6 +102,8 @@ impl Desktop {
                 Ok(s) => (s, false),
                 Err(_) => (Default::default(), true),
             };
+        let mut telemetry = telemetry_ui::TelemetryUi::default();
+        telemetry.load_settings(&organization.extra);
         let mut library = library_ui::LibraryView::default();
         library.order = organization.categories.clone();
         library.current_only = organization.hide_other_systems;
@@ -153,7 +161,105 @@ impl Desktop {
             capture_name: "New space bookmark".into(),
             capture_category: "Personal".into(),
             contacts: None,
+            telemetry,
+            telemetry_started: false,
+            telemetry_effective: None,
+            autodrop: autodrop_ui::AutoDropUi::default(),
         }
+    }
+    /// Per-field telemetry/OCR arbitration. Manual system override wins over both.
+    /// `Live` keeps its OCR state; only the effective values used for display,
+    /// metadata and QT guidance are updated.
+    fn apply_telemetry_arbitration(&mut self) {
+        let manual = !self
+            .organization
+            .extra
+            .get("auto_system")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let manual_system = manual.then(|| self.organization.system.clone());
+        let e = self.telemetry.adapter.effective(
+            &self.live.system,
+            &self.live.shard,
+            self.live.motion.quantum,
+            manual_system.as_deref(),
+            std::time::Instant::now(),
+        );
+        use sc_bookmarks_telemetry::fusion::Source;
+        let system = (e.system_source == Source::Telemetry || manual).then(|| e.system.clone());
+        let shard = (e.shard_source == Source::Telemetry).then(|| e.shard.clone());
+        let quantum = (e.quantum_source == Source::Telemetry).then(|| e.quantum).flatten();
+        self.live.set_effective(system, shard, quantum);
+        self.telemetry_effective = Some((e, manual));
+    }
+    fn save_telemetry_settings(&mut self) {
+        if self.organization_blocked {
+            return;
+        }
+        self.telemetry.save_settings(&mut self.organization.extra);
+        if let Err(e) = self
+            .organization
+            .save(&self.path.with_file_name("organization.json"))
+        {
+            self.status = e;
+        }
+    }
+    fn telemetry_sources(&self, ui: &mut egui::Ui) {
+        if let Some((e, manual)) = &self.telemetry_effective {
+            self.telemetry.show_sources(
+                ui,
+                (&e.shard, e.shard_source),
+                (&e.system, e.system_source),
+                (e.quantum, e.quantum_source),
+                e.qt_destination.as_ref(),
+                *manual,
+            );
+        }
+    }
+    fn telemetry_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        let changed = self.telemetry.show(ui, ctx);
+        self.telemetry_sources(ui);
+        let nav = self.autodrop_nav();
+        let view = self.telemetry.adapter.view().clone();
+        let input = self.autodrop.input(&view, &nav, std::time::Instant::now());
+        self.autodrop.show(ui, &input);
+        changed
+    }
+    fn autodrop_nav(&self) -> autodrop_ui::NavInputs {
+        let target = self
+            .selected
+            .and_then(|i| self.bookmarks.get(i))
+            .or(self.community_target.as_ref());
+        let same_system = target
+            .map(|b| self.live.system().eq_ignore_ascii_case(&b.system))
+            .unwrap_or(false);
+        let (seconds, along) = autodrop_ui::nav_from_guidance(
+            self.live.ship(),
+            target.map(|b| b.xyz_km),
+            self.live.motion.velocity,
+            same_system,
+        );
+        autodrop_ui::NavInputs {
+            target_key: target.map(|b| {
+                format!(
+                    "{}|{}|{:.3},{:.3},{:.3}",
+                    b.name, b.system, b.xyz_km[0], b.xyz_km[1], b.xyz_km[2]
+                )
+            }),
+            seconds_to_closest: seconds,
+            along_track_km: along,
+            fresh: self.live.fresh() && self.capture.running(),
+        }
+    }
+    fn tick_autodrop(&mut self) {
+        let nav = self.autodrop_nav();
+        let view = self.telemetry.adapter.view().clone();
+        self.autodrop.tick(
+            &self.telemetry.endpoint(),
+            self.telemetry.provider(),
+            &view,
+            &nav,
+        );
     }
     fn persist(&mut self, candidate: Vec<Bookmark>) -> bool {
         if self.load_failed {
@@ -200,6 +306,13 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.telemetry_started {
+            self.telemetry_started = true;
+            if self.telemetry.enabled {
+                self.telemetry.start(ctx);
+            }
+        }
+        self.telemetry.poll();
         self.update_notice.show(ctx);
         if self.refineries.orders.tick(ctx) {
             self.refineries.queue_tab = true;
@@ -304,7 +417,11 @@ impl eframe::App for Desktop {
                                         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
                                         .into(),
                                 );
-                                if let Some(shard) = o.shard.or_else(|| {
+                                let (tele_shard, tele_system) = self
+                                    .telemetry
+                                    .adapter
+                                    .fuse_observation_metadata(None, None, std::time::Instant::now());
+                                if let Some(shard) = tele_shard.or_else(|| o.shard.clone()).or_else(|| {
                                     self.live.bookmark().ok().and_then(|b| {
                                         b.metadata
                                             .get("shard_id")
@@ -316,7 +433,19 @@ impl eframe::App for Desktop {
                                 } else {
                                     self.status="Asteroid read, but shard is unreadable; verify server before saving.".into();
                                 }
-                                let system = o.system.unwrap_or_else(|| self.live.system.clone());
+                                let manual = !self
+                                    .organization
+                                    .extra
+                                    .get("auto_system")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(true);
+                                let system = if manual {
+                                    self.organization.system.clone()
+                                } else {
+                                    tele_system
+                                        .or_else(|| o.system.clone())
+                                        .unwrap_or_else(|| self.live.system().to_owned())
+                                };
                                 self.editor = Some(Bookmark {
                                     name: "Scanned asteroid".into(),
                                     system,
@@ -355,11 +484,13 @@ impl eframe::App for Desktop {
                 }
             }
         }
-        if self.library.current != self.live.system {
-            self.library.current = self.live.system.clone();
+        self.apply_telemetry_arbitration();
+        self.tick_autodrop();
+        if self.library.current != self.live.system() {
+            self.library.current = self.live.system().to_owned();
             self.library.invalidate();
         }
-        self.map.ship = self.live.ship().map(|p| (self.live.system.clone(), p));
+        self.map.ship = self.live.ship().map(|p| (self.live.system().to_owned(), p));
         if self.community_refresh.elapsed().as_secs_f64() >= 1. {
             self.community_refresh = std::time::Instant::now();
             for b in self
@@ -384,7 +515,7 @@ impl eframe::App for Desktop {
                     self.live.ship().and_then(|p| {
                         routes::suggest_from_position(
                             b,
-                            &self.live.system,
+                            &self.live.system(),
                             p,
                             &self.catalog.markers,
                         )
@@ -403,6 +534,17 @@ impl eframe::App for Desktop {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("SETTINGS").clicked() {
                             self.overlay_settings.open();
+                        }
+                        if ui
+                            .button(if self.telemetry.show_panel {
+                                "5.0 TELEMETRY ▲"
+                            } else {
+                                "5.0 TELEMETRY"
+                            })
+                            .on_hover_text("Read-only Star Citizen 5.0 telemetry (127.0.0.1)")
+                            .clicked()
+                        {
+                            self.telemetry.show_panel = !self.telemetry.show_panel;
                         }
                         ui.label(
                             egui::RichText::new("OBSERVE + OVERLAY")
@@ -811,11 +953,15 @@ impl eframe::App for Desktop {
                     }
                 }
                 ui.weak(self.live.sample_status());
-                self.capture.show(ui, &self.live.system, &self.live.shard);
+                self.capture.show(ui, &self.live.system(), &self.live.shard());
+                ui.separator();
+                if self.telemetry_panel(ui, ctx) {
+                    self.save_telemetry_settings();
+                }
                 return;
             }
             if self.show_refineries {
-                let origin=self.live.ship().filter(|_| self.live.fresh() && ["Stanton","Pyro","Nyx"].contains(&self.live.system.as_str())).map(|xyz|Bookmark{name:"Current position".into(),system:self.live.system.clone(),xyz_km:xyz,metadata:Default::default()});
+                let origin=self.live.ship().filter(|_| self.live.fresh() && ["Stanton","Pyro","Nyx"].contains(&self.live.system())).map(|xyz|Bookmark{name:"Current position".into(),system:self.live.system().to_owned(),xyz_km:xyz,metadata:Default::default()});
                 let selected=self.selected.and_then(|i|self.bookmarks.get(i));
                 if let Some((b,show_map))=self.refineries.show(ui,&self.catalog,origin,selected) {
                     if show_map {
@@ -1192,6 +1338,23 @@ impl eframe::App for Desktop {
         } else {
             "Overlay visuals enabled".into()
         };
+        if self.telemetry.show_panel {
+            let mut open = true;
+            let mut changed = false;
+            egui::Window::new("5.0 Telemetry (Read-Only)")
+                .open(&mut open)
+                .resizable(false)
+                .default_width(460.)
+                .show(ctx, |ui| {
+                    changed = self.telemetry_panel(ui, ctx);
+                });
+            if !open {
+                self.telemetry.show_panel = false;
+            }
+            if changed {
+                self.save_telemetry_settings();
+            }
+        }
         self.overlay_settings.show(ctx);
         self.overlays
             .configure_hotkey(self.overlay_settings.saved.hotkey);

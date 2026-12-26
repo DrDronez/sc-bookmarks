@@ -34,6 +34,11 @@ pub struct Live {
     pub alert: ExitAlert,
     pub lead: f64,
     pub show_overlay: bool,
+    /// Per-frame values after telemetry/OCR arbitration (set by main.rs each
+    /// update). `None` means "use the OCR value in this struct".
+    effective_system: Option<String>,
+    effective_shard: Option<String>,
+    quantum_override: Option<bool>,
 }
 impl Default for Live {
     fn default() -> Self {
@@ -53,10 +58,46 @@ impl Default for Live {
             alert: Default::default(),
             lead: 3.,
             show_overlay: true,
+            effective_system: None,
+            effective_shard: None,
+            quantum_override: None,
         }
     }
 }
 impl Live {
+    /// Apply arbitrated values for this UI frame. Pass `None` to fall back to OCR.
+    pub fn set_effective(
+        &mut self,
+        system: Option<String>,
+        shard: Option<String>,
+        quantum: Option<bool>,
+    ) {
+        self.effective_system = system;
+        self.effective_shard = shard;
+        self.quantum_override = quantum;
+    }
+    /// System used for display, metadata and guidance.
+    pub fn system(&self) -> &str {
+        self.effective_system.as_deref().unwrap_or(&self.system)
+    }
+    /// OCR position samples belong to the OCR system. If telemetry reports a
+    /// different system first, those samples must not be bookmarked or guided.
+    fn position_matches_system(&self) -> bool {
+        match &self.effective_system {
+            Some(effective) if !self.system.is_empty() => {
+                effective.eq_ignore_ascii_case(&self.system)
+            }
+            _ => true,
+        }
+    }
+    /// Shard used for display and bookmark metadata.
+    pub fn shard(&self) -> &str {
+        self.effective_shard.as_deref().unwrap_or(&self.shard)
+    }
+    /// QT state used for guidance, alerts and position estimation.
+    pub fn quantum(&self) -> bool {
+        self.quantum_override.unwrap_or(self.motion.quantum)
+    }
     pub fn ingest(&mut self, o: &Observation) {
         if self.last == Some(o.stamp) {
             return;
@@ -124,15 +165,17 @@ impl Live {
             "Position samples: {}/8 · fresh: {} · QT: {}",
             self.filter.count(),
             self.fresh(),
-            self.motion.quantum
+            self.quantum()
         )
     }
     pub fn fresh(&self) -> bool {
-        self.position
-            .is_some_and(|(t, _)| t.elapsed().as_secs_f64() <= 2.5)
+        self.position_matches_system()
+            && self
+                .position
+                .is_some_and(|(t, _)| t.elapsed().as_secs_f64() <= 2.5)
     }
     pub fn ship(&self) -> Option<[f64; 3]> {
-        if self.motion.quantum {
+        if self.quantum() {
             self.motion
                 .position(self.epoch.elapsed().as_secs_f64())
                 .map(|(p, _)| p)
@@ -152,7 +195,7 @@ impl Live {
         if !self.fresh() {
             return Err("Waiting for fresh coordinates (eight valid samples required)");
         }
-        if self.system.is_empty() {
+        if self.system().is_empty() {
             return Err("Current system has not been identified yet");
         }
         let p = self.ship().ok_or("Waiting for position estimate")?;
@@ -164,7 +207,10 @@ impl Live {
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
                 .into(),
         );
-        if !self.shard.is_empty()
+        if let Some(shard) = &self.effective_shard {
+            // Fresh telemetry shard (already validated against the shard format).
+            metadata.insert("shard_id".into(), shard.clone().into());
+        } else if !self.shard.is_empty()
             && self
                 .shard_time
                 .is_some_and(|t| t.elapsed().as_secs() <= 150)
@@ -173,7 +219,7 @@ impl Live {
         }
         Ok(Bookmark {
             name: "New space bookmark".into(),
-            system: self.system.clone(),
+            system: self.system().to_owned(),
             xyz_km: p,
             metadata,
         })
@@ -181,9 +227,10 @@ impl Live {
     // Brief OCR gaps should not replace the entire normal-flight marker.
     // Capture/bookmark accuracy and QT alerts retain the strict 2.5s freshness gate.
     fn display_fresh(&self) -> bool {
-        self.position.is_some_and(|(t, _)| {
-            t.elapsed().as_secs_f64() <= if self.motion.quantum { 2.5 } else { 6.0 }
-        })
+        self.position_matches_system()
+            && self.position.is_some_and(|(t, _)| {
+                t.elapsed().as_secs_f64() <= if self.quantum() { 2.5 } else { 6.0 }
+            })
     }
     pub fn projected(
         &self,
@@ -193,9 +240,9 @@ impl Live {
         distant: bool,
     ) -> Option<[f64; 2]> {
         if !self.fresh()
-            || self.motion.quantum
-            || self.system.trim().is_empty()
-            || !self.system.eq_ignore_ascii_case(&target.system)
+            || self.quantum()
+            || self.system().trim().is_empty()
+            || !self.system().eq_ignore_ascii_case(&target.system)
         {
             return None;
         }
@@ -213,8 +260,8 @@ impl Live {
     }
     pub fn marker_angles(&self, target: &Bookmark) -> Option<(f64, f64)> {
         if !self.display_fresh()
-            || self.motion.quantum
-            || !self.system.eq_ignore_ascii_case(&target.system)
+            || self.quantum()
+            || !self.system().eq_ignore_ascii_case(&target.system)
         {
             return None;
         }
@@ -231,7 +278,7 @@ impl Live {
         ))
     }
     pub fn guidance(&self, target: &Bookmark) -> (String, bool) {
-        if !self.system.is_empty() && !self.system.eq_ignore_ascii_case(&target.system) {
+        if !self.system().is_empty() && !self.system().eq_ignore_ascii_case(&target.system) {
             return ("Destination is in another system".into(), true);
         }
         let Some(p) = self.ship() else {
@@ -245,7 +292,7 @@ impl Live {
                 true,
             );
         }
-        if self.motion.quantum {
+        if self.quantum() {
             if let Some(t) = a.seconds {
                 text.push_str(&if t >= 0. {
                     format!("\nQT closest approach in {t:.1}s")
@@ -303,12 +350,12 @@ impl Live {
     }
     pub fn tick(&mut self, target: Option<&Bookmark>) {
         if let Some(b) = target {
-            if b.system.eq_ignore_ascii_case(&self.system) {
+            if b.system.eq_ignore_ascii_case(self.system()) {
                 if let Some(p) = self.ship() {
                     let a = approach(p, b.xyz_km, self.motion.velocity);
                     if self
                         .alert
-                        .update(self.motion.quantum, self.fresh(), a.seconds, self.lead)
+                        .update(self.quantum(), self.fresh(), a.seconds, self.lead)
                     {
                         unsafe {
                             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
@@ -417,6 +464,27 @@ mod tests {
         live.motion.quantum = false;
         live.position = Some((Instant::now() - Duration::from_secs(7), [0.; 3]));
         assert!(!live.display_fresh());
+    }
+    #[test]
+    fn telemetry_system_change_holds_ocr_position_until_ocr_catches_up() {
+        let mut live = Live::default();
+        live.epoch = Instant::now() - Duration::from_secs(20);
+        for i in 0..8 {
+            live.ingest(&observation(
+                live.epoch + Duration::from_secs(12 + i),
+                [i as f64 * 10., 0., 0.],
+            ));
+        }
+        assert!(live.fresh());
+        assert!(live.bookmark().is_ok());
+        live.set_effective(Some("Pyro".into()), None, None);
+        assert_eq!(live.system(), "Pyro");
+        assert!(!live.fresh());
+        assert!(!live.display_fresh());
+        assert!(live.bookmark().is_err());
+        live.set_effective(Some("Stanton".into()), None, None);
+        assert!(live.fresh());
+        assert_eq!(live.bookmark().unwrap().system, "Stanton");
     }
     #[test]
     fn qt_uses_recent_motion_and_stale_input_cannot_alert() {
